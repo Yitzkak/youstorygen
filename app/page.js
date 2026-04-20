@@ -898,13 +898,13 @@ export default function Home() {
                       </button>
                       <button
                         onClick={() => requestDeleteCloudStory(item.id, item.topic)}
-                        className="mt-2 text-xs text-red-500 hover:text-red-600 font-medium"
+                        className="mt-2 text-xs text-red-500 hover:text-red-600 font-medium cursor-pointer"
                       >
                         Delete
                       </button>
                       <button
                         onClick={() => handleExportStory(item)}
-                        className="mt-2 ml-3 text-xs text-blue-600 hover:text-blue-700 font-medium"
+                        className="mt-2 ml-3 text-xs text-blue-600 hover:text-blue-700 font-medium cursor-pointer"
                       >
                         Export
                       </button>
@@ -933,13 +933,13 @@ export default function Home() {
                       </button>
                       <button
                         onClick={() => requestDeleteLocalStory(idx, item.topic)}
-                        className="mt-2 text-xs text-red-500 hover:text-red-600 font-medium"
+                        className="mt-2 text-xs text-red-500 hover:text-red-600 font-medium cursor-pointer"
                       >
                         Delete
                       </button>
                       <button
                         onClick={() => handleExportStory(item)}
-                        className="mt-2 ml-3 text-xs text-blue-600 hover:text-blue-700 font-medium"
+                        className="mt-2 ml-3 text-xs text-blue-600 hover:text-blue-700 font-medium cursor-pointer"
                       >
                         Export
                       </button>
@@ -1247,7 +1247,7 @@ export default function Home() {
                                   e.stopPropagation();
                                   handleExportStory(item);
                                 }}
-                                className="text-xs text-blue-600 hover:text-blue-700 font-medium"
+                                className="text-xs text-blue-600 hover:text-blue-700 font-medium cursor-pointer"
                               >
                                 Export
                               </button>
@@ -1256,7 +1256,7 @@ export default function Home() {
                                   e.stopPropagation();
                                   handleCopyNarrationOnly(item.script || "");
                                 }}
-                                className="text-xs text-purple-600 hover:text-purple-700 font-medium"
+                                className="text-xs text-purple-600 hover:text-purple-700 font-medium cursor-pointer"
                               >
                                 Copy Narration
                               </button>
@@ -1265,7 +1265,7 @@ export default function Home() {
                                   e.stopPropagation();
                                   requestDeleteCloudStory(item.id, item.topic);
                                 }}
-                                className="text-xs text-red-500 hover:text-red-600 font-medium"
+                                className="text-xs text-red-500 hover:text-red-600 font-medium cursor-pointer"
                               >
                                 Delete
                               </button>
