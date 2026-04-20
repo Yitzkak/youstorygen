@@ -1,9 +1,10 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import JSZip from "jszip";
 import { auth, googleProvider, db } from "../firebaseClient";
 import { signInWithPopup, signOut, onAuthStateChanged } from "firebase/auth";
-import { collection, addDoc, query, where, getDocs, orderBy } from "firebase/firestore";
+import { collection, addDoc, query, where, getDocs, orderBy, deleteDoc, doc, updateDoc } from "firebase/firestore";
 
 // Toast Notification Component
 function Toast({ message, type = "success", onClose }) {
@@ -16,6 +17,33 @@ function Toast({ message, type = "success", onClose }) {
     <div className={`fixed bottom-6 right-6 ${bg} text-white px-6 py-3 rounded-lg shadow-lg flex items-center gap-3 animate-slide-up z-50 transition-all`}>
       <span className="text-sm font-medium">{message}</span>
       <button onClick={onClose} className="hover:text-zinc-200">×</button>
+    </div>
+  );
+}
+
+function ConfirmModal({ isOpen, title, message, onCancel, onConfirm, confirmLabel = "Delete" }) {
+  if (!isOpen) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4">
+      <div className="w-full max-w-md rounded-xl bg-white border border-zinc-200 shadow-xl p-6">
+        <h3 className="text-lg font-semibold text-zinc-900">{title}</h3>
+        <p className="mt-2 text-sm text-zinc-600">{message}</p>
+        <div className="mt-6 flex justify-end gap-3">
+          <button
+            onClick={onCancel}
+            className="px-4 py-2 rounded-lg text-sm font-medium bg-zinc-100 hover:bg-zinc-200 text-zinc-700 transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={onConfirm}
+            className="px-4 py-2 rounded-lg text-sm font-medium bg-red-600 hover:bg-red-700 text-white transition-colors"
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -37,6 +65,91 @@ function CopyButton({ text, onToast }) {
     >
       <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
         <path strokeLinecap="round" strokeLinejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+      </svg>
+    </button>
+  );
+}
+
+function extractNarrationOnlyText(rawText) {
+  if (!rawText) return "";
+
+  const cleanedLines = rawText
+    .split("\n")
+    .map((line) => line.trim())
+    .map((line) => line.replace(/\*\*/g, ""))
+    .map((line) => line.replace(/^\*|\*$/g, ""))
+    .map((line) => {
+      if (/^\[.*\]$/.test(line)) return "";
+      if (/^(Visual|Cut to|Scene|Opening Scene)\s*:/i.test(line)) return "";
+      return line;
+    })
+    .map((line) =>
+      line.replace(
+        /^Narrator(?:\s*\([^)]*\))?\s*:\s*/i,
+        ""
+      )
+    )
+    .filter((line, idx, arr) => line || (arr[idx - 1] && arr[idx - 1] !== ""));
+
+  return cleanedLines.join("\n").trim();
+}
+
+function parseScenes(rawScenes) {
+  if (Array.isArray(rawScenes)) return rawScenes;
+  if (typeof rawScenes === "string") {
+    const trimmed = rawScenes.trim();
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      const codeBlockMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+      if (codeBlockMatch) {
+        try {
+          return JSON.parse(codeBlockMatch[1]);
+        } catch {
+          return [];
+        }
+      }
+    }
+  }
+  return [];
+}
+
+function slugify(value) {
+  return (value || "story")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60) || "story";
+}
+
+function getSceneLabel(index) {
+  return `scene-${String(index + 1).padStart(2, "0")}`;
+}
+
+function NarrationOnlyCopyButton({ text, onToast }) {
+  const handleCopyNarration = async () => {
+    const narrationOnly = extractNarrationOnlyText(text);
+    if (!narrationOnly) {
+      onToast && onToast("No narration text found", "error");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(narrationOnly);
+      onToast && onToast("Narration-only script copied!");
+    } catch {
+      onToast && onToast("Failed to copy narration text", "error");
+    }
+  };
+
+  return (
+    <button
+      onClick={handleCopyNarration}
+      className="ml-2 p-2 rounded-md bg-zinc-100 hover:bg-purple-100 text-zinc-600 hover:text-purple-600 transition-colors"
+      aria-label="Copy narration-only script"
+      title="Copy narration-only script"
+    >
+      <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h10M4 18h8" />
       </svg>
     </button>
   );
@@ -65,13 +178,14 @@ function GenerateButton({ onClick, loading, label }) {
   );
 }
 
-function ResultCard({ title, content, onToast, onRegenerate, loading }) {
+function ResultCard({ title, content, onToast, onRegenerate, loading, showNarrationOnlyCopy = false }) {
   return (
     <div className="bg-white rounded-xl border border-zinc-200 shadow-sm overflow-hidden transition-all hover:shadow-md">
       <div className="flex items-center justify-between px-5 py-4 bg-zinc-50 border-b border-zinc-100">
         <h3 className="font-semibold text-zinc-800">{title}</h3>
         <div className="flex items-center">
           <CopyButton text={content} onToast={onToast} />
+          {showNarrationOnlyCopy && <NarrationOnlyCopyButton text={content} onToast={onToast} />}
           {onRegenerate && <GenerateButton onClick={onRegenerate} loading={loading} label={title} />}
         </div>
       </div>
@@ -110,7 +224,241 @@ async function generateStory(topic) {
   return await res.json();
 }
 
+function parseImagePrompts(rawPrompts) {
+  const byScene = {};
+  const ordered = [];
+
+  const addPrompt = (prompt, sceneNumber) => {
+    const cleanPrompt = (prompt || "").trim();
+    if (!cleanPrompt) return;
+    if (typeof sceneNumber === "number" && Number.isFinite(sceneNumber)) {
+      byScene[sceneNumber] = cleanPrompt;
+      return;
+    }
+    ordered.push(cleanPrompt);
+  };
+
+  const parseArray = (arr) => {
+    arr.forEach((item, idx) => {
+      if (typeof item === "string") {
+        addPrompt(item);
+        return;
+      }
+      if (item && typeof item === "object") {
+        const sceneNumber = Number(item.scene ?? item.sceneNumber ?? item.index ?? idx + 1);
+        addPrompt(item.prompt || item.imagePrompt || item.text || "", sceneNumber);
+      }
+    });
+  };
+
+  if (!rawPrompts) return { byScene, ordered };
+
+  if (Array.isArray(rawPrompts)) {
+    parseArray(rawPrompts);
+    return { byScene, ordered };
+  }
+
+  if (typeof rawPrompts === "string") {
+    const cleaned = rawPrompts.replace(/^```json[\r\n]*/i, "").replace(/```$/, "").trim();
+
+    try {
+      const parsed = JSON.parse(cleaned);
+      if (Array.isArray(parsed)) {
+        parseArray(parsed);
+        return { byScene, ordered };
+      }
+    } catch {
+      // Fallback below for non-JSON text.
+    }
+
+    // Extract lines that actually look like numbered prompts, ignoring preamble text.
+    const numberedPromptMatches = [...cleaned.matchAll(/(?:^|\n)\s*(\d+)[\).:\-\s]*\*{0,2}\s*(?:prompt)?\*{0,2}[:\-]?\s*["']?(.+?)["']?\s*(?=\n|$)/gim)];
+    if (numberedPromptMatches.length > 0) {
+      numberedPromptMatches.forEach((match) => {
+        const sceneNumber = Number(match[1]);
+        const promptText = match[2]?.trim();
+        addPrompt(promptText, sceneNumber);
+      });
+      return { byScene, ordered };
+    }
+
+    cleaned
+      .split(/\n+/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .forEach((line) => addPrompt(line));
+  }
+
+  return { byScene, ordered };
+}
+
+// Scene Generator Card (adapted from sample.js)
+function SceneGeneratorCard({
+  sceneData,
+  index,
+  onToast,
+  promptOverride,
+  onPromptChange,
+  imageProvider,
+  imageOverride,
+  onImageChange,
+}) {
+  const [prompt, setPrompt] = useState(sceneData.prompt || "");
+  const [imageUrl, setImageUrl] = useState(sceneData.imageUrl || "");
+  const [isGenerating, setIsGenerating] = useState(false);
+
+  useEffect(() => {
+    setPrompt((promptOverride ?? sceneData.prompt) || "");
+    setImageUrl((imageOverride ?? sceneData.imageUrl) || "");
+    setIsGenerating(false);
+  }, [sceneData.prompt, sceneData.imageUrl, sceneData.description, promptOverride, imageOverride]);
+
+  const handleGenerate = async () => {
+    if (!prompt.trim()) {
+      onToast("Prompt cannot be empty", "error");
+      return;
+    }
+    setIsGenerating(true);
+    setImageUrl("");
+    try {
+      const res = await fetch("/api/imageGen", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt, provider: imageProvider }),
+      });
+      const data = await res.json();
+      if (data.url) {
+        setImageUrl(data.url);
+        onImageChange?.(data.url);
+        onToast("Image generated successfully!");
+      } else {
+        onToast("Image generation failed", "error");
+      }
+    } catch {
+      onToast("Image generation failed", "error");
+    }
+    setIsGenerating(false);
+  };
+
+  const handleDownloadImage = async () => {
+    if (!imageUrl) {
+      onToast("No image to download", "error");
+      return;
+    }
+
+    const filename = `scene-${index + 1}-${Date.now()}.png`;
+
+    try {
+      if (imageUrl.startsWith("data:image")) {
+        const link = document.createElement("a");
+        link.href = imageUrl;
+        link.download = filename;
+        link.click();
+        onToast("Image download started!");
+        return;
+      }
+
+      const response = await fetch(imageUrl);
+      if (!response.ok) throw new Error("Failed to fetch image");
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = filename;
+      link.click();
+      URL.revokeObjectURL(objectUrl);
+      onToast("Image download started!");
+    } catch {
+      onToast("Failed to download image", "error");
+    }
+  };
+
+  return (
+    <div className="bg-white rounded-xl border border-zinc-200 shadow-sm overflow-hidden animate-fade-in flex flex-col md:flex-row gap-6 p-6">
+      {/* Left: Scene Info & Prompt */}
+      <div className="flex-1 flex flex-col gap-4">
+        <div>
+          <h3 className="font-bold text-lg text-zinc-800 flex items-center gap-2">
+            <span className="bg-blue-100 text-blue-600 px-2 py-1 rounded text-sm">Scene {index + 1}</span>
+          </h3>
+          <p className="text-zinc-600 mt-2 text-sm leading-relaxed">{sceneData.description}</p>
+        </div>
+        <div className="flex-1 flex flex-col">
+          <label className="text-xs font-semibold text-zinc-500 uppercase tracking-wide mb-2">Image Prompt</label>
+          <textarea
+            value={prompt}
+            onChange={(e) => {
+              const nextPrompt = e.target.value;
+              setPrompt(nextPrompt);
+              onPromptChange?.(nextPrompt);
+            }}
+            className="flex-1 w-full min-h-[120px] p-3 rounded-lg bg-zinc-50 border border-zinc-200 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none resize-none text-sm font-mono text-zinc-700"
+          />
+        </div>
+        <div className="flex gap-3 mt-auto">
+          <button
+            onClick={handleGenerate}
+            disabled={isGenerating}
+            className={`flex-1 py-2.5 rounded-lg font-medium text-sm flex items-center justify-center gap-2 transition-all shadow-sm
+              ${imageUrl ? "bg-zinc-800 hover:bg-zinc-900 text-white" : "bg-blue-600 hover:bg-blue-700 text-white"}
+              disabled:opacity-50 disabled:cursor-not-allowed`}
+          >
+            {isGenerating ? (
+              <>
+                <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
+                Generating...
+              </>
+            ) : imageUrl ? (
+              <>
+                <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
+                Regenerate Image
+              </>
+            ) : (
+              <>
+                <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+                Generate Image
+              </>
+            )}
+          </button>
+          {imageUrl && (
+            <button
+              onClick={handleDownloadImage}
+              className="px-4 py-2.5 rounded-lg font-medium text-sm bg-zinc-100 hover:bg-zinc-200 text-zinc-700 transition-all shadow-sm"
+            >
+              Download
+            </button>
+          )}
+        </div>
+      </div>
+      {/* Right: Image Preview */}
+      <div className="w-full md:w-80 h-64 bg-zinc-100 rounded-lg border border-zinc-200 flex items-center justify-center overflow-hidden relative group">
+        {isGenerating ? (
+          <div className="absolute inset-0 bg-zinc-900/10 flex flex-col items-center justify-center gap-3">
+            <svg className="animate-spin h-8 w-8 text-blue-600" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
+            <span className="text-sm font-medium text-zinc-600">Creating Art...</span>
+          </div>
+        ) : imageUrl ? (
+          <img src={imageUrl} alt="Generated Scene" className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" />
+        ) : (
+          <div className="text-center p-6 text-zinc-400">
+            <svg className="mx-auto h-12 w-12 mb-3 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+            <p className="text-sm">Image preview will appear here</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const IMAGE_PROVIDER_OPTIONS = [
+  { value: "nano-banana", label: "Google Nano Banana" },
+  { value: "openai", label: "OpenAI" },
+  { value: "qwen", label: "Qwen Image" },
+];
+
 export default function Home() {
+  const SCENE_PROMPT_OVERRIDES_KEY = "scenePromptOverrides";
+  const SCENE_IMAGE_OVERRIDES_KEY = "sceneImageOverrides";
   const [topic, setTopic] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
   const [result, setResult] = useState(null);
@@ -122,13 +470,24 @@ export default function Home() {
   const [user, setUser] = useState(null);
   const [stories, setStories] = useState([]);
   const [regenLoading, setRegenLoading] = useState({ script: false, scenes: false, imagePrompts: false, audioPrompts: false });
+  const [scenePromptOverrides, setScenePromptOverrides] = useState({});
+  const [sceneImageOverrides, setSceneImageOverrides] = useState({});
+  const [imageProvider, setImageProvider] = useState("openai");
+  const [pendingDelete, setPendingDelete] = useState(null);
+
+  // State for per-scene image prompts and images
+  const [sceneImagePrompts, setSceneImagePrompts] = useState([]); // [{prompt, imageUrl, loading}]
 
   useEffect(() => {
     try {
       const saved = localStorage.getItem("storyHistory");
       if (saved) setHistory(JSON.parse(saved));
+      const savedOverrides = localStorage.getItem(SCENE_PROMPT_OVERRIDES_KEY);
+      if (savedOverrides) setScenePromptOverrides(JSON.parse(savedOverrides));
+      const savedImageOverrides = localStorage.getItem(SCENE_IMAGE_OVERRIDES_KEY);
+      if (savedImageOverrides) setSceneImageOverrides(JSON.parse(savedImageOverrides));
     } catch (e) {
-      console.error("Failed to load history", e);
+      console.error("Failed to load local data", e);
     }
   }, []);
 
@@ -139,6 +498,22 @@ export default function Home() {
       console.error("Failed to save history", e);
     }
   }, [history]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SCENE_PROMPT_OVERRIDES_KEY, JSON.stringify(scenePromptOverrides));
+    } catch (e) {
+      console.error("Failed to save prompt overrides", e);
+    }
+  }, [scenePromptOverrides]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SCENE_IMAGE_OVERRIDES_KEY, JSON.stringify(sceneImageOverrides));
+    } catch (e) {
+      console.error("Failed to save image overrides", e);
+    }
+  }, [sceneImageOverrides]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
@@ -178,18 +553,21 @@ export default function Home() {
     setIsSidebarOpen(false);
     try {
       const data = await generateStory(topic);
-      setResult(data);
       if (user) {
-        await addDoc(collection(db, "stories"), {
+        const created = new Date().toISOString();
+        const docRef = await addDoc(collection(db, "stories"), {
           uid: user.uid,
           topic,
           script: data.script,
           scenes: data.scenes,
           prompts: data.prompts,
-          created: new Date().toISOString(),
+          created,
           userName: user.displayName || "Anonymous",
         });
+        setResult({ id: docRef.id, ...data, topic, created, sceneImages: {}, scenePromptOverrides: {} });
         fetchStories(user.uid);
+      } else {
+        setResult(data);
       }
       setHistory((prev) => [{ topic, timestamp: new Date().toISOString(), ...data }, ...prev].slice(0, 50));
       showToast("Story generated successfully!");
@@ -261,8 +639,192 @@ export default function Home() {
     showToast("History cleared");
   };
 
+  const handleDeleteCloudStory = async (storyId) => {
+    try {
+      await deleteDoc(doc(db, "stories", storyId));
+      setStories((prev) => prev.filter((story) => story.id !== storyId));
+      setResult((prev) => (prev?.id === storyId ? null : prev));
+      showToast("Story deleted");
+    } catch (error) {
+      showToast("Failed to delete story", "error");
+    }
+  };
+
+  const handleDeleteLocalStory = (indexToDelete) => {
+    setHistory((prev) => {
+      const storyToDelete = prev[indexToDelete];
+      setResult((current) => {
+        if (!current || !storyToDelete) return current;
+        const isSameStory =
+          current.topic === storyToDelete.topic &&
+          current.timestamp === storyToDelete.timestamp;
+        return isSameStory ? null : current;
+      });
+      return prev.filter((_, index) => index !== indexToDelete);
+    });
+    showToast("Story deleted");
+  };
+
+  const requestDeleteCloudStory = (storyId, topic) => {
+    setPendingDelete({ type: "cloud", storyId, topic: topic || "this story" });
+  };
+
+  const requestDeleteLocalStory = (index, topic) => {
+    setPendingDelete({ type: "local", index, topic: topic || "this story" });
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete) return;
+    if (pendingDelete.type === "cloud") {
+      await handleDeleteCloudStory(pendingDelete.storyId);
+    } else {
+      handleDeleteLocalStory(pendingDelete.index);
+    }
+    setPendingDelete(null);
+  };
+
+  const handleCopyNarrationOnly = async (scriptText) => {
+    const narrationOnly = extractNarrationOnlyText(scriptText);
+    if (!narrationOnly) {
+      showToast("No narration text found", "error");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(narrationOnly);
+      showToast("Narration-only script copied!");
+    } catch {
+      showToast("Failed to copy narration text", "error");
+    }
+  };
+
+  const handleExportStory = async (story) => {
+    try {
+      showToast("Preparing story export...");
+      const zip = new JSZip();
+      const storyTitle = story?.topic || "untitled-story";
+      const storyFolder = zip.folder(`${slugify(storyTitle)}-${Date.now()}`);
+      const scriptFolder = storyFolder.folder("script");
+      const promptsFolder = storyFolder.folder("prompts");
+      const scenesFolder = storyFolder.folder("scenes");
+      const imagesFolder = storyFolder.folder("images");
+
+      const scenes = parseScenes(story?.scenes);
+      const storyIdentity =
+        story?.id ||
+        story?.created ||
+        story?.timestamp ||
+        story?.topic ||
+        "story";
+      const parsedImagePrompts = parseImagePrompts(story?.prompts);
+
+      scriptFolder.file("full-script.txt", story?.script || "");
+      scriptFolder.file("narration-only.txt", extractNarrationOnlyText(story?.script || ""));
+
+      promptsFolder.file("audio-prompts.txt", typeof story?.audioPrompts === "string" ? story.audioPrompts : JSON.stringify(story?.audioPrompts || {}, null, 2));
+      promptsFolder.file("image-prompts.json", JSON.stringify(story?.prompts || [], null, 2));
+
+      scenesFolder.file("scenes.json", JSON.stringify(scenes, null, 2));
+
+      const sceneDetails = [];
+      for (let idx = 0; idx < scenes.length; idx++) {
+        const scene = scenes[idx];
+        const sceneKey = String(scene.id || scene.scene || idx);
+        const sceneLabel = getSceneLabel(idx);
+        const promptCacheKey = `${storyIdentity}-${sceneKey}`;
+
+        const scenePrompt =
+          scenePromptOverrides[promptCacheKey] ||
+          story?.scenePromptOverrides?.[sceneKey] ||
+          scene?.prompt ||
+          scene?.imagePrompt ||
+          parsedImagePrompts.byScene[Number(scene.scene || idx + 1)] ||
+          parsedImagePrompts.ordered[idx] ||
+          scene?.visual ||
+          "";
+
+        sceneDetails.push({
+          sceneNumber: idx + 1,
+          id: scene.id || scene.scene || null,
+          narration: scene.narration || "",
+          visual: scene.visual || scene.description || "",
+          mood: scene.mood || "",
+          duration: scene.duration || "",
+          prompt: scenePrompt,
+        });
+
+        scenesFolder.file(
+          `${sceneLabel}.txt`,
+          [
+            `Scene ${idx + 1}`,
+            "",
+            `Narration: ${scene.narration || ""}`,
+            "",
+            `Visual: ${scene.visual || scene.description || ""}`,
+            "",
+            `Mood: ${scene.mood || ""}`,
+            `Duration: ${scene.duration || ""}`,
+            "",
+            `Image Prompt: ${scenePrompt || ""}`,
+          ].join("\n")
+        );
+
+        const imageUrl =
+          sceneImageOverrides[promptCacheKey] ||
+          story?.sceneImages?.[sceneKey] ||
+          scene?.imageUrl ||
+          "";
+        if (!imageUrl) continue;
+
+        try {
+          const imageResponse = await fetch(imageUrl);
+          if (!imageResponse.ok) continue;
+          const imageBlob = await imageResponse.blob();
+          const mimeType = imageBlob.type || "";
+          const ext = mimeType.includes("jpeg")
+            ? "jpg"
+            : mimeType.includes("webp")
+              ? "webp"
+              : mimeType.includes("gif")
+                ? "gif"
+                : "png";
+          imagesFolder.file(`${sceneLabel}.${ext}`, imageBlob);
+        } catch {
+          // Skip any image that fails download; keep export flowing.
+        }
+      }
+
+      scenesFolder.file("scene-index.json", JSON.stringify(sceneDetails, null, 2));
+
+      storyFolder.file(
+        "metadata.json",
+        JSON.stringify(
+          {
+            topic: story?.topic || "",
+            created: story?.created || story?.timestamp || "",
+            exportedAt: new Date().toISOString(),
+            sceneCount: scenes.length,
+          },
+          null,
+          2
+        )
+      );
+
+      const zipBlob = await zip.generateAsync({ type: "blob" });
+      const exportName = `${slugify(storyTitle)}.zip`;
+      const url = URL.createObjectURL(zipBlob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = exportName;
+      link.click();
+      URL.revokeObjectURL(url);
+      showToast("Story export downloaded!");
+    } catch {
+      showToast("Failed to export story", "error");
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-zinc-50 flex flex-col font-sans text-zinc-900">
+    <div className="h-screen overflow-hidden bg-zinc-50 flex flex-col font-sans text-zinc-900">
       {/* Navbar */}
       <nav className="sticky top-0 z-40 bg-white/80 backdrop-blur-md border-b border-zinc-200 px-6 py-3 flex items-center justify-between">
         <div className="flex items-center gap-3">
@@ -305,35 +867,48 @@ export default function Home() {
         </div>
       </nav>
 
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex flex-1 min-h-0 overflow-hidden">
         {/* Sidebar Overlay */}
         {isSidebarOpen && (
           <div className="fixed inset-0 bg-black/20 z-30 lg:hidden" onClick={() => setIsSidebarOpen(false)} />
         )}
 
         {/* Sidebar Content */}
-        <aside className={`fixed lg:static inset-y-0 left-0 z-30 w-64 bg-white border-r border-zinc-200 transform transition-transform duration-300 ease-in-out ${isSidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"} flex flex-col`}>
-          <div className="p-6 flex flex-col h-full">
+        <aside className={`fixed lg:static inset-y-0 left-0 z-30 w-64 bg-white border-r border-zinc-200 transform transition-transform duration-300 ease-in-out ${isSidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"} flex flex-col overflow-hidden`}>
+          <div className="p-6 flex flex-col h-full min-h-0">
             <h2 className="text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-4">Recent Generations</h2>
             {user ? (
               stories.length === 0 ? (
                 <p className="text-sm text-zinc-400 italic">No stories yet.</p>
               ) : (
-                <div className="flex-1 overflow-y-auto space-y-3 pr-2">
+                <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-2">
                   {stories.map((item, idx) => (
-                    <button
-                      key={item.id}
-                      onClick={() => {
-                        setResult(item);
-                        setTopic(item.topic);
-                        setIsSidebarOpen(false);
-                        setActiveTab("generator");
-                      }}
-                      className="w-full text-left p-3 rounded-lg hover:bg-zinc-50 border border-transparent hover:border-zinc-200 transition-all group"
-                    >
-                      <div className="text-sm font-medium text-zinc-800 truncate group-hover:text-blue-600">{item.topic}</div>
-                      <div className="text-xs text-zinc-400 mt-1">{new Date(item.created).toLocaleDateString()}</div>
-                    </button>
+                    <div key={item.id} className="w-full p-3 rounded-lg hover:bg-zinc-50 border border-transparent hover:border-zinc-200 transition-all group">
+                      <button
+                        onClick={() => {
+                          setResult(item);
+                          setTopic(item.topic);
+                          setIsSidebarOpen(false);
+                          setActiveTab("generator");
+                        }}
+                        className="w-full text-left"
+                      >
+                        <div className="text-sm font-medium text-zinc-800 truncate group-hover:text-blue-600">{item.topic}</div>
+                        <div className="text-xs text-zinc-400 mt-1">{new Date(item.created).toLocaleDateString()}</div>
+                      </button>
+                      <button
+                        onClick={() => requestDeleteCloudStory(item.id, item.topic)}
+                        className="mt-2 text-xs text-red-500 hover:text-red-600 font-medium"
+                      >
+                        Delete
+                      </button>
+                      <button
+                        onClick={() => handleExportStory(item)}
+                        className="mt-2 ml-3 text-xs text-blue-600 hover:text-blue-700 font-medium"
+                      >
+                        Export
+                      </button>
+                    </div>
                   ))}
                 </div>
               )
@@ -341,21 +916,34 @@ export default function Home() {
               history.length === 0 ? (
                 <p className="text-sm text-zinc-400 italic">No history yet.</p>
               ) : (
-                <div className="flex-1 overflow-y-auto space-y-3 pr-2">
+                <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-2">
                   {history.map((item, idx) => (
-                    <button
-                      key={idx}
-                      onClick={() => {
-                        setResult(item);
-                        setTopic(item.topic);
-                        setIsSidebarOpen(false);
-                        setActiveTab("generator");
-                      }}
-                      className="w-full text-left p-3 rounded-lg hover:bg-zinc-50 border border-transparent hover:border-zinc-200 transition-all group"
-                    >
-                      <div className="text-sm font-medium text-zinc-800 truncate group-hover:text-blue-600">{item.topic}</div>
-                      <div className="text-xs text-zinc-400 mt-1">{new Date(item.timestamp).toLocaleDateString()}</div>
-                    </button>
+                    <div key={idx} className="w-full p-3 rounded-lg hover:bg-zinc-50 border border-transparent hover:border-zinc-200 transition-all group">
+                      <button
+                        onClick={() => {
+                          setResult(item);
+                          setTopic(item.topic);
+                          setIsSidebarOpen(false);
+                          setActiveTab("generator");
+                        }}
+                        className="w-full text-left"
+                      >
+                        <div className="text-sm font-medium text-zinc-800 truncate group-hover:text-blue-600">{item.topic}</div>
+                        <div className="text-xs text-zinc-400 mt-1">{new Date(item.timestamp).toLocaleDateString()}</div>
+                      </button>
+                      <button
+                        onClick={() => requestDeleteLocalStory(idx, item.topic)}
+                        className="mt-2 text-xs text-red-500 hover:text-red-600 font-medium"
+                      >
+                        Delete
+                      </button>
+                      <button
+                        onClick={() => handleExportStory(item)}
+                        className="mt-2 ml-3 text-xs text-blue-600 hover:text-blue-700 font-medium"
+                      >
+                        Export
+                      </button>
+                    </div>
                   ))}
                 </div>
               )
@@ -369,7 +957,7 @@ export default function Home() {
         </aside>
 
         {/* Main Area */}
-        <main className="flex-1 overflow-y-auto p-4 md:p-8">
+        <main className="flex-1 min-h-0 overflow-y-auto p-4 md:p-8">
           <div className="max-w-4xl mx-auto">
             {activeTab === "generator" ? (
               <div className="space-y-8 animate-fade-in">
@@ -429,32 +1017,195 @@ export default function Home() {
                         Scenes
                       </button>
                       <button
-                        className={`px-4 py-2 rounded-t-lg font-medium transition-colors ${resultTab === "imagePrompts" ? "bg-blue-600 text-white" : "bg-zinc-100 text-zinc-600 hover:bg-blue-100"}`}
-                        onClick={() => setResultTab("imagePrompts")}
-                      >
-                        Image Prompts
-                      </button>
-                      <button
                         className={`px-4 py-2 rounded-t-lg font-medium transition-colors ${resultTab === "audioPrompts" ? "bg-blue-600 text-white" : "bg-zinc-100 text-zinc-600 hover:bg-blue-100"}`}
                         onClick={() => setResultTab("audioPrompts")}
                       >
                         Audio Prompts
                       </button>
                     </div>
-                    <div className="bg-white rounded-b-xl border border-zinc-200 shadow-sm overflow-hidden">
-                      {resultTab === "script" && (
-                        <ResultCard title="Script" content={result.script} onToast={showToast} onRegenerate={() => handleRegenerate("script")} loading={regenLoading.script} />
-                      )}
-                      {resultTab === "scenes" && (
-                        <ResultCard title="Scenes" content={result.scenes} onToast={showToast} onRegenerate={() => handleRegenerate("scenes")} loading={regenLoading.scenes} />
-                      )}
-                      {resultTab === "imagePrompts" && (
-                        <ResultCard title="Image Prompts" content={result.prompts} onToast={showToast} onRegenerate={() => handleRegenerate("imagePrompts")} loading={regenLoading.imagePrompts} />
-                      )}
-                      {resultTab === "audioPrompts" && (
-                        <ResultCard title="Audio Prompts" content={result.audioPrompts || "No audio prompts available."} onToast={showToast} onRegenerate={() => handleRegenerate("audioPrompts")} loading={regenLoading.audioPrompts} />
-                      )}
-                    </div>
+                    {resultTab === "scenes" ? (
+                      <div className="animate-slide-up space-y-6">
+                        <div className="bg-white rounded-xl border border-zinc-200 shadow-sm p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                          <div>
+                            <p className="text-sm font-semibold text-zinc-800">Image Generation Provider</p>
+                            <p className="text-xs text-zinc-500">Default is OpenAI. Choose provider for all scene image generations.</p>
+                          </div>
+                          <select
+                            value={imageProvider}
+                            onChange={(e) => setImageProvider(e.target.value)}
+                            className="px-3 py-2 rounded-lg border border-zinc-200 bg-zinc-50 text-sm text-zinc-700 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none"
+                          >
+                            {IMAGE_PROVIDER_OPTIONS.map((option) => (
+                              <option key={option.value} value={option.value}>
+                                {option.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        {(() => {
+                          let scenes = [];
+                          let raw = result && result.scenes ? result.scenes : null;
+                          const imagePrompts = parseImagePrompts(result?.prompts);
+                          if (result && result.scenes) {
+                            if (Array.isArray(result.scenes)) {
+                              scenes = result.scenes;
+                            } else if (typeof result.scenes === "string") {
+                              let str = result.scenes.trim();
+                              // Try parsing directly
+                              try {
+                                scenes = JSON.parse(str);
+                              } catch {
+                                // Try stripping Markdown code block markers
+                                const codeBlockMatch = str.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+                                if (codeBlockMatch) {
+                                  try {
+                                    scenes = JSON.parse(codeBlockMatch[1]);
+                                  } catch {
+                                    scenes = [];
+                                  }
+                                } else {
+                                  scenes = [];
+                                }
+                              }
+                            }
+                          }
+                          if (scenes.length === 0) {
+                            console.warn("Raw scenes data:", raw);
+                            return <div className="text-zinc-400 italic">No scenes found.<br/>Raw scenes:<br/><pre className="text-xs text-zinc-500">{JSON.stringify(raw, null, 2)}</pre></div>;
+                          }
+                          return scenes.map((scene, idx) => {
+                            const sceneNumber = Number(scene.scene || idx + 1);
+                            const storyIdentity =
+                              result?.id ||
+                              result?.created ||
+                              result?.timestamp ||
+                              result?.topic ||
+                              "current-story";
+                            const normalizedScene = {
+                              ...scene,
+                              description:
+                                scene.description ||
+                                `${scene.narration ? `Narration: ${scene.narration}\n\n` : ""}${scene.visual ? `Visual: ${scene.visual}` : ""}` ||
+                                scene.visual ||
+                                scene.narration ||
+                                scene.summary ||
+                                `Scene ${idx + 1}`,
+                              prompt:
+                                scene.prompt ||
+                                scene.imagePrompt ||
+                                imagePrompts.byScene[sceneNumber] ||
+                                imagePrompts.ordered[idx] ||
+                                scene.visual ||
+                                "",
+                            };
+                            const sceneKey = String(scene.id || scene.scene || idx);
+                            const promptCacheKey = `${storyIdentity}-${sceneKey}`;
+
+                            return (
+                              <SceneGeneratorCard
+                                key={promptCacheKey}
+                                index={idx}
+                                sceneData={normalizedScene}
+                                onToast={showToast}
+                                promptOverride={scenePromptOverrides[promptCacheKey] || result?.scenePromptOverrides?.[sceneKey]}
+                                onPromptChange={(updatedPrompt) => {
+                                  setScenePromptOverrides((prev) => ({
+                                    ...prev,
+                                    [promptCacheKey]: updatedPrompt,
+                                  }));
+                                  if (user && result?.id) {
+                                    updateDoc(doc(db, "stories", result.id), {
+                                      [`scenePromptOverrides.${sceneKey}`]: updatedPrompt,
+                                    }).catch(() => {
+                                      showToast("Failed to sync prompt to cloud", "error");
+                                    });
+                                    setStories((prev) =>
+                                      prev.map((story) =>
+                                        story.id === result.id
+                                          ? {
+                                              ...story,
+                                              scenePromptOverrides: {
+                                                ...(story.scenePromptOverrides || {}),
+                                                [sceneKey]: updatedPrompt,
+                                              },
+                                            }
+                                          : story
+                                      )
+                                    );
+                                    setResult((prev) =>
+                                      prev?.id === result.id
+                                        ? {
+                                            ...prev,
+                                            scenePromptOverrides: {
+                                              ...(prev.scenePromptOverrides || {}),
+                                              [sceneKey]: updatedPrompt,
+                                            },
+                                          }
+                                        : prev
+                                    );
+                                  }
+                                }}
+                                imageProvider={imageProvider}
+                                imageOverride={sceneImageOverrides[promptCacheKey] || result?.sceneImages?.[sceneKey]}
+                                onImageChange={(updatedImageUrl) => {
+                                  setSceneImageOverrides((prev) => ({
+                                    ...prev,
+                                    [promptCacheKey]: updatedImageUrl,
+                                  }));
+                                  if (user && result?.id) {
+                                    updateDoc(doc(db, "stories", result.id), {
+                                      [`sceneImages.${sceneKey}`]: updatedImageUrl,
+                                    }).catch(() => {
+                                      showToast("Failed to sync image to cloud", "error");
+                                    });
+                                    setStories((prev) =>
+                                      prev.map((story) =>
+                                        story.id === result.id
+                                          ? {
+                                              ...story,
+                                              sceneImages: {
+                                                ...(story.sceneImages || {}),
+                                                [sceneKey]: updatedImageUrl,
+                                              },
+                                            }
+                                          : story
+                                      )
+                                    );
+                                    setResult((prev) =>
+                                      prev?.id === result.id
+                                        ? {
+                                            ...prev,
+                                            sceneImages: {
+                                              ...(prev.sceneImages || {}),
+                                              [sceneKey]: updatedImageUrl,
+                                            },
+                                          }
+                                        : prev
+                                    );
+                                  }
+                                }}
+                              />
+                            );
+                          });
+                        })()}
+                      </div>
+                    ) : (
+                      <div className="bg-white rounded-b-xl border border-zinc-200 shadow-sm overflow-hidden">
+                        {resultTab === "script" && (
+                          <ResultCard
+                            title="Script"
+                            content={result.script}
+                            onToast={showToast}
+                            onRegenerate={() => handleRegenerate("script")}
+                            loading={regenLoading.script}
+                            showNarrationOnlyCopy
+                          />
+                        )}
+                        {resultTab === "audioPrompts" && (
+                          <ResultCard title="Audio Prompts" content={result.audioPrompts || "No audio prompts available."} onToast={showToast} onRegenerate={() => handleRegenerate("audioPrompts")} loading={regenLoading.audioPrompts} />
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
                 {!isGenerating && !result && (
@@ -489,7 +1240,36 @@ export default function Home() {
                         }}>
                           <div className="flex justify-between items-start">
                             <h3 className="font-semibold text-lg text-zinc-800">{item.topic}</h3>
-                            <span className="text-xs text-zinc-400">{new Date(item.created).toLocaleString()}</span>
+                            <div className="flex items-center gap-3">
+                              <span className="text-xs text-zinc-400">{new Date(item.created).toLocaleString()}</span>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleExportStory(item);
+                                }}
+                                className="text-xs text-blue-600 hover:text-blue-700 font-medium"
+                              >
+                                Export
+                              </button>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleCopyNarrationOnly(item.script || "");
+                                }}
+                                className="text-xs text-purple-600 hover:text-purple-700 font-medium"
+                              >
+                                Copy Narration
+                              </button>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  requestDeleteCloudStory(item.id, item.topic);
+                                }}
+                                className="text-xs text-red-500 hover:text-red-600 font-medium"
+                              >
+                                Delete
+                              </button>
+                            </div>
                           </div>
                           <p className="text-zinc-500 text-sm mt-2 line-clamp-2">{item.script?.substring(0, 150)}...</p>
                         </div>
@@ -511,7 +1291,36 @@ export default function Home() {
                         }}>
                           <div className="flex justify-between items-start">
                             <h3 className="font-semibold text-lg text-zinc-800">{item.topic}</h3>
-                            <span className="text-xs text-zinc-400">{new Date(item.timestamp).toLocaleString()}</span>
+                            <div className="flex items-center gap-3">
+                              <span className="text-xs text-zinc-400">{new Date(item.timestamp).toLocaleString()}</span>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleExportStory(item);
+                                }}
+                                className="text-xs text-blue-600 hover:text-blue-700 font-medium"
+                              >
+                                Export
+                              </button>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleCopyNarrationOnly(item.script || "");
+                                }}
+                                className="text-xs text-purple-600 hover:text-purple-700 font-medium"
+                              >
+                                Copy Narration
+                              </button>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  requestDeleteLocalStory(idx, item.topic);
+                                }}
+                                className="text-xs text-red-500 hover:text-red-600 font-medium"
+                              >
+                                Delete
+                              </button>
+                            </div>
                           </div>
                           <p className="text-zinc-500 text-sm mt-2 line-clamp-2">{item.script?.substring(0, 150)}...</p>
                         </div>
@@ -525,6 +1334,13 @@ export default function Home() {
         </main>
       </div>
       {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
+      <ConfirmModal
+        isOpen={Boolean(pendingDelete)}
+        title="Delete story?"
+        message={pendingDelete ? `Are you sure you want to delete "${pendingDelete.topic}"? This action cannot be undone.` : ""}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={handleConfirmDelete}
+      />
       <style>{`
         @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
         @keyframes slide-up { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }

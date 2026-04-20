@@ -57,31 +57,56 @@ ${script}
       ],
     });
 
-    const scenes = scenesRes.choices[0].message.content;
+    let scenes = scenesRes.choices[0].message.content;
+    // Remove Markdown code block markers if present
+    if (typeof scenes === 'string') {
+      scenes = scenes.replace(/^```json[\r\n]*/i, '').replace(/```$/, '').trim();
+    }
+    try {
+      scenes = JSON.parse(scenes);
+    } catch {
+      // fallback: keep as string if not valid JSON
+    }
 
-    // 3. Generate prompts
+    // 3. Generate image prompts for each scene
     const promptsRes = await client.chat.completions.create({
       model: "gpt-4o-mini",
       messages: [
         {
           role: "user",
           content: `
-Convert these scenes into MidJourney prompts.
+Convert each scene below into one MidJourney image prompt.
+
+Return ONLY valid JSON in this exact shape:
+[
+  {
+    "scene": 1,
+    "prompt": "..."
+  }
+]
+
+Rules:
+- No extra text, no markdown, no explanation.
+- One prompt object per scene.
+- Keep prompt visual and cinematic.
+- Include these style tags directly in each prompt: cinematic, ultra realistic, dramatic lighting, 16:9.
 
 Scenes:
-${scenes}
-
-Style:
-- cinematic
-- ultra realistic
-- dramatic lighting
-- 16:9
+${typeof scenes === "string" ? scenes : JSON.stringify(scenes)}
           `,
         },
       ],
     });
 
-    const prompts = promptsRes.choices[0].message.content;
+    let prompts = promptsRes.choices[0].message.content;
+    if (typeof prompts === "string") {
+      prompts = prompts.replace(/^```json[\r\n]*/i, "").replace(/```$/, "").trim();
+    }
+    try {
+      prompts = JSON.parse(prompts);
+    } catch {
+      // Keep raw string if parsing fails; frontend has fallback parsing.
+    }
 
     // 4. Generate audio prompts for each scene
     const audioPromptsRes = await client.chat.completions.create({
