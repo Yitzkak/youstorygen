@@ -83,11 +83,36 @@ Style:
 
     const prompts = promptsRes.choices[0].message.content;
 
+    // 4. Generate audio prompts for each scene
+    const audioPromptsRes = await client.chat.completions.create({
+      model: "gpt-4o-mini",
+      messages: [
+        {
+          role: "user",
+          content: `
+For each scene below, write a detailed prompt for an AI voice generator to create a realistic, expressive narration audio clip. Focus on mood, pacing, emotion, and any special vocal effects. Return ONLY valid JSON:
+[
+  {
+    "scene": 1,
+    "audioPrompt": "..."
+  }
+]
+
+Scenes:
+${scenes}
+          `,
+        },
+      ],
+    });
+
+    const audioPrompts = audioPromptsRes.choices[0].message.content;
+
     return Response.json({
       topic,
       script,
       scenes,
       prompts,
+      audioPrompts,
     });
   } catch (error) {
     return Response.json({ error: error.message }, { status: 500 });

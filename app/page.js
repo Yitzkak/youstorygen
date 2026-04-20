@@ -42,12 +42,38 @@ function CopyButton({ text, onToast }) {
   );
 }
 
-function ResultCard({ title, content, onToast }) {
+function GenerateButton({ onClick, loading, label }) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={loading}
+      className="ml-2 p-2 rounded-md bg-zinc-100 hover:bg-green-100 text-zinc-600 hover:text-blue-600 transition-colors"
+      aria-label={`Regenerate ${label}`}
+    >
+      {loading ? (
+        <svg className="animate-spin h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+        </svg>
+      ) : (
+        // Refresh icon styled like the copy icon
+        <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+        </svg>
+      )}
+    </button>
+  );
+}
+
+function ResultCard({ title, content, onToast, onRegenerate, loading }) {
   return (
     <div className="bg-white rounded-xl border border-zinc-200 shadow-sm overflow-hidden transition-all hover:shadow-md">
       <div className="flex items-center justify-between px-5 py-4 bg-zinc-50 border-b border-zinc-100">
         <h3 className="font-semibold text-zinc-800">{title}</h3>
-        <CopyButton text={content} onToast={onToast} />
+        <div className="flex items-center">
+          <CopyButton text={content} onToast={onToast} />
+          {onRegenerate && <GenerateButton onClick={onRegenerate} loading={loading} label={title} />}
+        </div>
       </div>
       <div className="p-5">
         <pre className="whitespace-pre-wrap font-sans text-sm text-zinc-600 leading-relaxed">
@@ -92,8 +118,10 @@ export default function Home() {
   const [history, setHistory] = useState([]);
   const [toast, setToast] = useState(null);
   const [activeTab, setActiveTab] = useState("generator");
+  const [resultTab, setResultTab] = useState("script"); // tab state
   const [user, setUser] = useState(null);
   const [stories, setStories] = useState([]);
+  const [regenLoading, setRegenLoading] = useState({ script: false, scenes: false, imagePrompts: false, audioPrompts: false });
 
   useEffect(() => {
     try {
@@ -169,6 +197,58 @@ export default function Home() {
       showToast("Generation failed. Try again.", "error");
     } finally {
       setIsGenerating(false);
+    }
+  };
+
+  const handleRegenerate = async (type) => {
+    if (!topic.trim()) {
+      showToast("Please enter a topic first.", "error");
+      return;
+    }
+    setRegenLoading((prev) => ({ ...prev, [type]: true }));
+    try {
+      let data;
+      if (type === "script") {
+        const res = await fetch("/api/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ topic }),
+        });
+        data = await res.json();
+        setResult((prev) => ({ ...prev, script: data.script }));
+        showToast("Script regenerated!");
+      } else if (type === "scenes") {
+        const res = await fetch("/api/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ topic }),
+        });
+        data = await res.json();
+        setResult((prev) => ({ ...prev, scenes: data.scenes }));
+        showToast("Scenes regenerated!");
+      } else if (type === "imagePrompts") {
+        const res = await fetch("/api/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ topic }),
+        });
+        data = await res.json();
+        setResult((prev) => ({ ...prev, prompts: data.prompts }));
+        showToast("Image prompts regenerated!");
+      } else if (type === "audioPrompts") {
+        const res = await fetch("/api/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ topic }),
+        });
+        data = await res.json();
+        setResult((prev) => ({ ...prev, audioPrompts: data.audioPrompts }));
+        showToast("Audio prompts regenerated!");
+      }
+    } catch (error) {
+      showToast("Regeneration failed.", "error");
+    } finally {
+      setRegenLoading((prev) => ({ ...prev, [type]: false }));
     }
   };
 
@@ -334,9 +414,47 @@ export default function Home() {
                 )}
                 {!isGenerating && result && (
                   <div className="space-y-6 animate-slide-up">
-                    <ResultCard title="Script" content={result.script} onToast={showToast} />
-                    <ResultCard title="Scenes" content={result.scenes} onToast={showToast} />
-                    <ResultCard title="Image Prompts" content={result.prompts} onToast={showToast} />
+                    {/* Tabbed Results */}
+                    <div className="mb-4 flex gap-2">
+                      <button
+                        className={`px-4 py-2 rounded-t-lg font-medium transition-colors ${resultTab === "script" ? "bg-blue-600 text-white" : "bg-zinc-100 text-zinc-600 hover:bg-blue-100"}`}
+                        onClick={() => setResultTab("script")}
+                      >
+                        Script
+                      </button>
+                      <button
+                        className={`px-4 py-2 rounded-t-lg font-medium transition-colors ${resultTab === "scenes" ? "bg-blue-600 text-white" : "bg-zinc-100 text-zinc-600 hover:bg-blue-100"}`}
+                        onClick={() => setResultTab("scenes")}
+                      >
+                        Scenes
+                      </button>
+                      <button
+                        className={`px-4 py-2 rounded-t-lg font-medium transition-colors ${resultTab === "imagePrompts" ? "bg-blue-600 text-white" : "bg-zinc-100 text-zinc-600 hover:bg-blue-100"}`}
+                        onClick={() => setResultTab("imagePrompts")}
+                      >
+                        Image Prompts
+                      </button>
+                      <button
+                        className={`px-4 py-2 rounded-t-lg font-medium transition-colors ${resultTab === "audioPrompts" ? "bg-blue-600 text-white" : "bg-zinc-100 text-zinc-600 hover:bg-blue-100"}`}
+                        onClick={() => setResultTab("audioPrompts")}
+                      >
+                        Audio Prompts
+                      </button>
+                    </div>
+                    <div className="bg-white rounded-b-xl border border-zinc-200 shadow-sm overflow-hidden">
+                      {resultTab === "script" && (
+                        <ResultCard title="Script" content={result.script} onToast={showToast} onRegenerate={() => handleRegenerate("script")} loading={regenLoading.script} />
+                      )}
+                      {resultTab === "scenes" && (
+                        <ResultCard title="Scenes" content={result.scenes} onToast={showToast} onRegenerate={() => handleRegenerate("scenes")} loading={regenLoading.scenes} />
+                      )}
+                      {resultTab === "imagePrompts" && (
+                        <ResultCard title="Image Prompts" content={result.prompts} onToast={showToast} onRegenerate={() => handleRegenerate("imagePrompts")} loading={regenLoading.imagePrompts} />
+                      )}
+                      {resultTab === "audioPrompts" && (
+                        <ResultCard title="Audio Prompts" content={result.audioPrompts || "No audio prompts available."} onToast={showToast} onRegenerate={() => handleRegenerate("audioPrompts")} loading={regenLoading.audioPrompts} />
+                      )}
+                    </div>
                   </div>
                 )}
                 {!isGenerating && !result && (
