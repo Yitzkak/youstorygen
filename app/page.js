@@ -1,5 +1,199 @@
 "use client";
 
+
+
+// --- AudioPromptsWithFreesound component ---
+function AudioPromptsWithFreesound({ audioPrompts, onToast, storyId = null, user = null }) {
+    // Favorite (kept) effects state: { [sceneNumber]: { [effectId]: effectObject } }
+    const [keptEffects, setKeptEffects] = useState({});
+
+    // Load kept effects from Firestore if present
+    useEffect(() => {
+      if (user && storyId) {
+        import("firebase/firestore").then(({ doc, getDoc }) => {
+          getDoc(doc(db, "stories", storyId)).then((docSnap) => {
+            if (docSnap.exists()) {
+              const data = docSnap.data();
+              if (data.keptEffects) setKeptEffects(data.keptEffects);
+            }
+          });
+        });
+      }
+    }, [storyId, user]);
+
+    // Toggle keep/unkeep for an effect
+    const toggleKeepEffect = (sceneNum, effect) => {
+      setKeptEffects(prev => {
+        const sceneKept = prev[sceneNum] || {};
+        const alreadyKept = !!sceneKept[effect.id];
+        const updatedSceneKept = { ...sceneKept };
+        if (alreadyKept) {
+          delete updatedSceneKept[effect.id];
+        } else {
+          updatedSceneKept[effect.id] = effect;
+        }
+        const updated = { ...prev, [sceneNum]: updatedSceneKept };
+        // Persist to Firestore if logged in and storyId present
+        if (user && storyId) {
+          import("firebase/firestore").then(({ doc, updateDoc }) => {
+            updateDoc(doc(db, "stories", storyId), { keptEffects: updated });
+          });
+        }
+        return updated;
+      });
+    };
+  const [freesoundResults, setFreesoundResults] = useState({});
+
+  // Load persisted Freesound results if present
+  useEffect(() => {
+    if (user && storyId) {
+      // Fetch from Firestore
+      import("firebase/firestore").then(({ doc, getDoc }) => {
+        getDoc(doc(db, "stories", storyId)).then((docSnap) => {
+          if (docSnap.exists()) {
+            const data = docSnap.data();
+            if (data.freesoundResults) setFreesoundResults(data.freesoundResults);
+          }
+        });
+      });
+    }
+  }, [storyId, user]);
+  const [loadingScene, setLoadingScene] = useState(null);
+
+  // Parse audio prompts into scenes
+  const scenes = (audioPrompts || "")
+    .split(/\n(?=Scene \d+ — )/g)
+    .map((block) => {
+      const sceneMatch = block.match(/^Scene (\d+) — (.+?)\n/);
+      if (!sceneMatch) return null;
+      const sceneNumber = Number(sceneMatch[1]);
+      const sceneTitle = sceneMatch[2];
+      const soundSection = block.match(/🔊 Sound:\n([\s\S]*?)\n\n🎯 Emotion:/);
+      const emotionMatch = block.match(/🎯 Emotion:([\s\S]*)/);
+      let soundLines = [];
+      if (soundSection && soundSection[1]) {
+        soundLines = soundSection[1].split(/\n/).map(l => l.trim()).filter(Boolean);
+      }
+      let emotion = emotionMatch ? emotionMatch[1].trim() : "";
+      return { scene: sceneNumber, title: sceneTitle, sounds: soundLines, emotion, raw: block.trim() };
+    })
+    .filter(Boolean);
+
+  const fetchFreesound = async (sceneIdx) => {
+    const scene = scenes[sceneIdx];
+    if (!scene) return;
+    setLoadingScene(scene.scene);
+    try {
+      // Only regenerate for non-kept keywords
+      const kept = keptEffects[scene.scene] || {};
+      const keywordsToFetch = scene.sounds.filter(keyword => {
+        // If any kept effect for this scene matches this keyword, skip fetching
+        return !Object.values(kept).some(eff => eff.keyword === keyword);
+      });
+      let newResults = [];
+      if (keywordsToFetch.length > 0) {
+        const res = await fetch("/api/audioSearch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ soundKeywords: keywordsToFetch }),
+        });
+        const data = await res.json();
+        newResults = data.results;
+      }
+      setFreesoundResults((prev) => {
+        // Merge kept effects with new results
+        const prevResults = prev[scene.scene] || [];
+        // Remove old non-kept results for keywords being regenerated
+        const keywordsRegenerated = new Set(keywordsToFetch);
+        let merged = prevResults.filter(r => !keywordsRegenerated.has(r.keyword));
+        // Add new results
+        merged = merged.concat(newResults);
+        // Add back kept effects as results for their keywords
+        Object.values(kept).forEach(eff => {
+          // Only add if not already present
+          if (!merged.some(r => r.keyword === eff.keyword && r.results.some(s => s.id === eff.id))) {
+            merged.push({ keyword: eff.keyword, results: [eff] });
+          }
+        });
+        const updated = { ...prev, [scene.scene]: merged };
+        // Persist to Firestore if logged in and storyId present
+        if (user && storyId) {
+          import("firebase/firestore").then(({ doc, updateDoc }) => {
+            updateDoc(doc(db, "stories", storyId), { freesoundResults: updated });
+          });
+        }
+        return updated;
+      });
+      onToast && onToast("Fetched Freesound audio for Scene " + scene.scene);
+    } catch (e) {
+      console.log("Error fetching Freesound effects:", e);
+      onToast && onToast("Failed to fetch Freesound: " + e.message, "error");
+    } finally {
+      setLoadingScene(null);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="space-y-4">
+        {scenes.map((scene, idx) => (
+          <div key={scene.scene} className="border rounded-lg p-4 bg-zinc-50">
+            <div className="font-semibold text-blue-700 mb-1">Scene {scene.scene} — {scene.title}</div>
+            <div className="mb-2 whitespace-pre-line text-sm text-zinc-700">{scene.raw}</div>
+            <div className="flex gap-2 mb-2">
+              <button
+                className="px-3 py-1 rounded bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 transition-colors"
+                onClick={() => fetchFreesound(idx)}
+                disabled={loadingScene === scene.scene}
+              >
+                {loadingScene === scene.scene ? "Loading..." : (freesoundResults[scene.scene] ? "Regenerate Effects" : "Get Audio Effects")}
+              </button>
+            </div>
+            {Array.isArray(freesoundResults[scene.scene]) && (
+              <div className="mt-2">
+                <div className="font-medium text-zinc-600 mb-1">Sound Effects:</div>
+                <ul className="space-y-2">
+                  {scene.sounds.map((keyword, i) => {
+                    const sound = freesoundResults[scene.scene].find((s) => s.keyword === keyword);
+                    return (
+                      <li key={i}>
+                        <span className="font-semibold text-zinc-800">{keyword}:</span>
+                        {sound && sound.results && sound.results.length > 0 ? (
+                          <ul className="ml-4 list-disc">
+                            {sound.results.map((s) => (
+                              <li key={s.id} className="flex items-center gap-2">
+                                <a href={s.url} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline">{s.name}</a>
+                                {s.preview && (
+                                  <audio src={s.preview} controls className="ml-2 align-middle" style={{ display: 'inline-block', verticalAlign: 'middle', height: 24 }} />
+                                )}
+                                <button
+                                  className={`ml-2 text-yellow-500 hover:text-yellow-600 ${keptEffects[scene.scene]?.[s.id] ? "font-bold" : "opacity-60"}`}
+                                  title={keptEffects[scene.scene]?.[s.id] ? "Unkeep this effect" : "Keep this effect"}
+                                  onClick={() => toggleKeepEffect(scene.scene, { ...s, keyword })}
+                                >
+                                  {keptEffects[scene.scene]?.[s.id] ? "★" : "☆"}
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <span className="text-zinc-400 ml-2">No results</span>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+            <div className="mt-2 text-sm text-zinc-500"><span className="font-medium">Emotion:</span> {scene.emotion}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+
 import { useState, useEffect, useCallback } from "react";
 import JSZip from "jszip";
 import { auth, googleProvider, db } from "../firebaseClient";
@@ -65,6 +259,7 @@ function CopyButton({ text, onToast }) {
     >
       <svg width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
         <path strokeLinecap="round" strokeLinejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                          "use client";
       </svg>
     </button>
   );
@@ -561,6 +756,7 @@ export default function Home() {
           script: data.script,
           scenes: data.scenes,
           prompts: data.prompts,
+          audioPrompts: data.audioPrompts,
           created,
           userName: user.displayName || "Anonymous",
         });
@@ -720,8 +916,66 @@ export default function Home() {
       scriptFolder.file("full-script.txt", story?.script || "");
       scriptFolder.file("narration-only.txt", extractNarrationOnlyText(story?.script || ""));
 
+      // Audio prompts (raw)
       promptsFolder.file("audio-prompts.txt", typeof story?.audioPrompts === "string" ? story.audioPrompts : JSON.stringify(story?.audioPrompts || {}, null, 2));
+      // Audio prompts (per scene, one file per scene)
+      if (typeof story?.audioPrompts === "string") {
+        const audioScenes = story.audioPrompts.split(/\n(?=Scene \d+ — )/g);
+        audioScenes.forEach((block, idx) => {
+          const match = block.match(/^Scene (\d+) — (.+?)\n/);
+          if (match) {
+            const sceneNum = match[1];
+            const sceneTitle = match[2];
+            promptsFolder.file(`audio-prompt-scene-${sceneNum}.txt`, block.trim());
+          }
+        });
+      }
       promptsFolder.file("image-prompts.json", JSON.stringify(story?.prompts || [], null, 2));
+
+      // Starred/kept audio effects (snippets)
+      if (story?.keptEffects && typeof story.keptEffects === "object") {
+        const keptSummary = [];
+        // Create a folder for audio files
+        const audioFolder = storyFolder.folder("audio-effects");
+        Object.entries(story.keptEffects).forEach(([sceneNum, effects]) => {
+          Object.values(effects).forEach(async effect => {
+            keptSummary.push({
+              scene: sceneNum,
+              keyword: effect.keyword,
+              id: effect.id,
+              name: effect.name,
+              url: effect.url,
+              preview: effect.preview
+            });
+            // Improved file naming: effect type, scene, keyword, and effect name
+            const safeKeyword = (effect.keyword || "effect").replace(/[^a-z0-9-_]+/gi, "_");
+            const safeName = (effect.name || "").replace(/[^a-z0-9-_]+/gi, "_");
+            const fileName = `starred-effect_scene${sceneNum}_${safeKeyword}_${safeName}_${effect.id}.txt`;
+            promptsFolder.file(fileName,
+              `Starred Effect\nScene: ${sceneNum}\nKeyword: ${effect.keyword}\nName: ${effect.name}\nEffect ID: ${effect.id}\nURL: ${effect.url}\nPreview: ${effect.preview || ""}`);
+
+            // Download and add the audio file (preview) if available
+            if (effect.preview) {
+              try {
+                const audioRes = await fetch(effect.preview);
+                if (audioRes.ok) {
+                  const audioBlob = await audioRes.blob();
+                  // Try to get extension from mime type
+                  let ext = "mp3";
+                  if (audioBlob.type.includes("ogg")) ext = "ogg";
+                  else if (audioBlob.type.includes("wav")) ext = "wav";
+                  else if (audioBlob.type.includes("flac")) ext = "flac";
+                  else if (audioBlob.type.includes("aiff")) ext = "aiff";
+                  audioFolder.file(`scene${sceneNum}_${safeKeyword}_${safeName}_${effect.id}.${ext}`, audioBlob);
+                }
+              } catch (err) {
+                // Skip failed downloads
+              }
+            }
+          });
+        });
+        promptsFolder.file("starred-effects.json", JSON.stringify(keptSummary, null, 2));
+      }
 
       scenesFolder.file("scenes.json", JSON.stringify(scenes, null, 2));
 
@@ -1202,8 +1456,14 @@ export default function Home() {
                           />
                         )}
                         {resultTab === "audioPrompts" && (
-                          <ResultCard title="Audio Prompts" content={result.audioPrompts || "No audio prompts available."} onToast={showToast} onRegenerate={() => handleRegenerate("audioPrompts")} loading={regenLoading.audioPrompts} />
+                          <AudioPromptsWithFreesound
+                            audioPrompts={result.audioPrompts}
+                            onToast={showToast}
+                            storyId={result?.id}
+                            user={user}
+                          />
                         )}
+
                       </div>
                     )}
                   </div>

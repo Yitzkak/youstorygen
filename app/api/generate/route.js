@@ -1,4 +1,6 @@
+
 import OpenAI from "openai";
+
 
 export async function POST(req) {
   try {
@@ -108,23 +110,32 @@ ${typeof scenes === "string" ? scenes : JSON.stringify(scenes)}
       // Keep raw string if parsing fails; frontend has fallback parsing.
     }
 
-    // 4. Generate audio prompts for each scene
+    // 4. Generate audio prompts for each scene (text only, no Freesound yet)
     const audioPromptsRes = await client.chat.completions.create({
       model: "gpt-4o-mini",
       messages: [
         {
           role: "user",
           content: `
-For each scene below, write a detailed prompt for an AI voice generator to create a realistic, expressive narration audio clip. Focus on mood, pacing, emotion, and any special vocal effects. Return ONLY valid JSON:
-[
-  {
-    "scene": 1,
-    "audioPrompt": "..."
-  }
-]
+For each scene below, generate an audio prompt in the following format, making it easy to search for sound keywords on Pixabay. Use clear, concise sound effect keywords and describe the emotion for each scene. Format exactly as shown:
+
+Scene 1 — [Scene Title]
+\n🔊 Sound:\n\n[sound 1]\n[sound 2]\n[sound 3]\n\n🎯 Emotion: [emotion words]\n
+
+Example:
+Scene 1 — Burial
+\n🔊 Sound:\n\nSoft wind\nDistant mourning voices (low, faded)\nLight drum (very slow, heartbeat-like)\n\n🎯 Emotion: Sad + uneasy\n
+Scene 2 — Night Calm
+\n🔊 Sound:\n\nCrickets (clear)\nLight wind\nSilence gaps (VERY IMPORTANT)\n\n🎯 Emotion: Calm before horror\n
+
+Rules:
+- Use only sound effect keywords that can be searched on Pixabay.
+- List 2-5 sounds per scene, one per line.
+- Make emotion a short phrase or a few words.
+- Do not include any extra text, explanations, or JSON. Only output the formatted prompts for all scenes in order.
 
 Scenes:
-${scenes}
+${typeof scenes === "string" ? scenes : JSON.stringify(scenes)}
           `,
         },
       ],
