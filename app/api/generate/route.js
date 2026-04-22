@@ -4,7 +4,7 @@ import OpenAI from "openai";
 
 export async function POST(req) {
   try {
-    const { topic } = await req.json();
+    const { topic, duration } = await req.json();
 
     const client = new OpenAI({
       apiKey: process.env.OPENAI_API_KEY,
@@ -24,7 +24,12 @@ Style:
 - documentary
 - emotional
 
-Length: 1200-1500 words
+Duration: ${duration ? `${duration} minutes (do not make it shorter)` : "at least 8 minutes (do not make it shorter)"}
+
+Rules:
+- If a duration is specified, the script must be at least that long.
+- If no duration is specified, the script must be at least 8 minutes.
+- Do not produce a script shorter than the required duration.
           `,
         },
       ],
